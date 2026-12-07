@@ -29,6 +29,15 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x ./gradlew
 
+      - name: Create .env files (if missing)
+        run: |
+          if [ ! -f .env.example ]; then
+            printf '# GEMINI_API_KEY=MY_GEMINI_API_KEY\n' > .env.example
+          fi
+          if [ ! -f .env ]; then
+            cp .env.example .env
+          fi
+
       - name: Cache Gradle packages
         uses: actions/cache@v4
         with:
@@ -67,6 +76,15 @@ jobs:
 
       - name: Make gradlew executable
         run: chmod +x ./gradlew
+
+      - name: Create .env files (if missing)
+        run: |
+          if [ ! -f .env.example ]; then
+            printf '# GEMINI_API_KEY=MY_GEMINI_API_KEY\n' > .env.example
+          fi
+          if [ ! -f .env ]; then
+            cp .env.example .env
+          fi
 
       - name: Run Unit Tests
         run: ./gradlew :app:testDebugUnitTest
