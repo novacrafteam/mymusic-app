@@ -54,6 +54,12 @@ class YouTubeExtractor(
         }
     }
 
+    fun clearCachedStreams() {
+        trackRegistry.keys.forEach { key ->
+            invalidateStream(key)
+        }
+    }
+
     override suspend fun search(query: String, limit: Int): List<Track> =
         withContext(Dispatchers.IO) {
             val cleanQuery = query.trim()
@@ -205,12 +211,20 @@ class YouTubeExtractor(
                 val clients = buildList {
                     if (hasUserCookies) {
                         add(PlayerClientConfig.WEB)
+                        add(PlayerClientConfig.WEB_EMBEDDED_PLAYER)
+                        add(PlayerClientConfig.MWEB)
                     }
                     add(PlayerClientConfig.ANDROID_VR)
+                    add(PlayerClientConfig.TVHTML5_EMBED)
+                    if (!hasUserCookies) {
+                        add(PlayerClientConfig.WEB_EMBEDDED_PLAYER)
+                    }
                     add(PlayerClientConfig.ANDROID_MUSIC)
                     add(PlayerClientConfig.ANDROID_TESTSUITE)
-                    add(PlayerClientConfig.TVHTML5_EMBED)
                     add(PlayerClientConfig.IOS)
+                    if (!hasUserCookies) {
+                        add(PlayerClientConfig.MWEB)
+                    }
                     add(PlayerClientConfig.ANDROID)
                 }
 
@@ -226,10 +240,36 @@ class YouTubeExtractor(
                         errors += "${client.clientName}: ${e.message}"
                     }
                 }
+
+                // Fallback 0: Direct YouTube /embed/ HTML ytInitialPlayerResponse
+                try {
+                    val embedResolved = fetchEmbedHtmlPlayer(cached)
+                    if (embedResolved != null && !embedResolved.streamUrl.isNullOrBlank()) {
+                        trackRegistry[embedResolved.videoId] = embedResolved
+                        return@withContext embedResolved
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Embed HTML failed for ${cached.videoId}: ${e.message}")
+                    errors += "EmbedHTML: ${e.message}"
+                }
             }
 
-            // Fallback 1: Invidious instances (live healthy directory + static)
-            for (instance in getInvidiousInstances().take(6)) {
+            // Fallback 1: Cobalt v10 public instances (returns clean audio tunnel/redirect)
+            for (instance in getCobaltInstances().take(6)) {
+                try {
+                    val resolved = fetchCobaltStream(cached, instance)
+                    if (resolved != null && !resolved.streamUrl.isNullOrBlank()) {
+                        trackRegistry[resolved.videoId] = resolved
+                        return@withContext resolved
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Cobalt $instance failed for ${cached.videoId}: ${e.message}")
+                    errors += "Cobalt: ${e.message}"
+                }
+            }
+
+            // Fallback 2: Invidious instances (live healthy directory + static)
+            for (instance in getInvidiousInstances().take(10)) {
                 try {
                     val resolved = fetchInvidiousStream(cached, instance, forceProxy = preferProxy)
                     if (resolved != null && !resolved.streamUrl.isNullOrBlank()) {
@@ -242,8 +282,8 @@ class YouTubeExtractor(
                 }
             }
 
-            // Fallback 2: Piped instances (live directory + static)
-            for (instance in getPipedInstances().take(6)) {
+            // Fallback 3: Piped instances (live directory + static)
+            for (instance in getPipedInstances().take(10)) {
                 try {
                     val resolved = fetchPipedStream(cached, instance)
                     if (resolved != null && !resolved.streamUrl.isNullOrBlank()) {
@@ -256,7 +296,17 @@ class YouTubeExtractor(
                 }
             }
 
-            val summary = errors.firstOrNull().orEmpty()
+            val primaryError = errors.firstOrNull().orEmpty()
+            val mirrorHint =
+                errors.lastOrNull {
+                    it.startsWith("Cobalt:") || it.startsWith("Invidious:") || it.startsWith("Piped:")
+                }
+            val summary =
+                if (mirrorHint != null && mirrorHint != primaryError) {
+                    "$primaryError ($mirrorHint)"
+                } else {
+                    primaryError
+                }
             throw TrackUnavailableException(
                 "Stream unavailable for \"${cached.title}\". $summary"
             )
@@ -644,6 +694,11 @@ class YouTubeExtractor(
                 client.osName?.let { put("osName", it) }
                 client.osVersion?.let { put("osVersion", it) }
                 client.androidSdkVersion?.let { put("androidSdkVersion", it) }
+                client.platform?.let { put("platform", it) }
+                client.clientScreen?.let { put("clientScreen", it) }
+                if (client.embedUrl != null) {
+                    put("originalUrl", "https://www.youtube.com/embed/${track.videoId}")
+                }
             }
 
         val contextObj = JSONObject().put("client", clientObj)
@@ -665,11 +720,33 @@ class YouTubeExtractor(
             origin = "https://www.youtube.com",
             userAgent = client.userAgent,
             includeCookies = client.useCookies,
+            sendOriginHeaders = client.sendOriginHeaders,
             clientNameHeader = client.clientIdHeader,
             clientVersionHeader = client.clientVersion,
             visitorDataHeader = cachedVisitorData,
         )
 
+        return parsePlayerJsonToTrack(track, json, client.userAgent)
+    }
+
+    private fun fetchEmbedHtmlPlayer(track: Track): Track? {
+        val url = "https://www.youtube.com/embed/${track.videoId}?hl=en"
+        val userCookies = cookieStore.buildCookieHeader("www.youtube.com")
+        val req =
+            Request.Builder()
+                .url(url)
+                .get()
+                .header("User-Agent", WEB_USER_AGENT)
+                .header("Accept-Language", "en-US,en;q=0.9")
+                .header("Referer", "https://www.youtube.com/")
+                .header("Cookie", userCookies ?: DEFAULT_CONSENT_COOKIE)
+                .build()
+        val html = executeRawRequest(req)
+        val playerJson = extractJsonObjectAfter(html, "ytInitialPlayerResponse") ?: return null
+        return parsePlayerJsonToTrack(track, playerJson, WEB_USER_AGENT)
+    }
+
+    private fun parsePlayerJsonToTrack(track: Track, json: JSONObject, userAgent: String): Track? {
         val playability = json.optJSONObject("playabilityStatus")
         val status = playability?.optString("status").orEmpty()
         if (status.isNotEmpty() && status != "OK") {
@@ -699,7 +776,7 @@ class YouTubeExtractor(
             thumbnailUrl = bestThumb,
             streamUrl = streamUrl,
             streamExpiresAtMs = expiresAt,
-            userAgent = client.userAgent,
+            userAgent = userAgent,
             audioCodecLabel = chosen?.second ?: "HLS",
         )
     }
@@ -710,6 +787,10 @@ class YouTubeExtractor(
         forceProxy: Boolean,
     ): Track? {
         val json = getJson("$baseUrl/api/v1/videos/${track.videoId}", useMirrorClient = true)
+        val errMsg = json.optString("error")
+        if (errMsg.isNotBlank()) {
+            throw TrackUnavailableException(errMsg)
+        }
         val adaptive = json.optJSONArray("adaptiveFormats")
         var bestItag = ""
         var bestDirectUrl: String? = null
@@ -791,6 +872,79 @@ class YouTubeExtractor(
     @Volatile
     private var dynamicPipedCache: Pair<Long, List<String>>? = null
 
+    @Volatile
+    private var dynamicCobaltCache: Pair<Long, List<String>>? = null
+
+    private fun getCobaltInstances(): List<String> {
+        val now = System.currentTimeMillis()
+        val cached = dynamicCobaltCache
+        if (cached != null && now - cached.first < 30 * 60 * 1000L) {
+            return (cached.second + COBALT_INSTANCES).distinct()
+        }
+        val discovered =
+            runCatching {
+                val html =
+                    executeRawRequest(
+                        Request.Builder()
+                            .url("https://instances.cobalt.best/")
+                            .get()
+                            .header("User-Agent", WEB_USER_AGENT)
+                            .build(),
+                        useMirrorClient = true,
+                    )
+                Regex("https://[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}")
+                    .findAll(html)
+                    .map { it.value.trimEnd('/') }
+                    .filter { url ->
+                        !url.contains("cobalt.best") &&
+                            !url.contains("github.com") &&
+                            !url.contains("cloudflare") &&
+                            !url.contains("google")
+                    }
+                    .distinct()
+                    .take(8)
+                    .toList()
+            }.getOrElse { emptyList() }
+        if (discovered.isNotEmpty()) {
+            dynamicCobaltCache = now to discovered
+        }
+        return (discovered + COBALT_INSTANCES).distinct()
+    }
+
+    private fun fetchCobaltStream(track: Track, baseUrl: String): Track? {
+        val payload =
+            JSONObject().apply {
+                put("url", "https://www.youtube.com/watch?v=${track.videoId}")
+                put("downloadMode", "audio")
+                put("audioFormat", "opus")
+            }
+        val req =
+            Request.Builder()
+                .url("${baseUrl.trimEnd('/')}/")
+                .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+                .header("Accept", "application/json")
+                .header("Content-Type", "application/json")
+                .header("User-Agent", WEB_USER_AGENT)
+                .build()
+        val raw = executeRawRequest(req, useMirrorClient = true)
+        val json = JSONObject(raw)
+        val status = json.optString("status")
+        if (status == "error") {
+            val code = json.optJSONObject("error")?.optString("code").orEmpty()
+            throw TrackUnavailableException(code.ifBlank { "Cobalt error" })
+        }
+        val url = json.optString("url")
+        if ((status == "tunnel" || status == "redirect") && url.startsWith("http")) {
+            return track.copy(
+                streamUrl = url,
+                streamExpiresAtMs = parseExpireMillis(url),
+                userAgent = WEB_USER_AGENT,
+                audioCodecLabel = "OPUS · Cobalt",
+            )
+        }
+        return null
+    }
+
     private fun getInvidiousInstances(): List<String> {
         val now = System.currentTimeMillis()
         val cached = dynamicInvidiousCache
@@ -800,17 +954,21 @@ class YouTubeExtractor(
         val discovered =
             runCatching {
                 val arr = getJsonArray("https://api.invidious.io/instances.json?sort_by=health", useMirrorClient = true)
-                val list = mutableListOf<String>()
+                val healthy = mutableListOf<String>()
+                val fallback = mutableListOf<String>()
                 for (i in 0 until arr.length()) {
                     val pair = arr.optJSONArray(i) ?: continue
                     val meta = pair.optJSONObject(1) ?: continue
                     if (meta.optString("type") == "https" && meta.optBoolean("api", false)) {
                         val uri = meta.optString("uri").trimEnd('/')
-                        if (uri.startsWith("https://")) list += uri
+                        if (uri.startsWith("https://")) {
+                            val monitor = meta.optJSONObject("monitor")
+                            val isUp = monitor?.optBoolean("up", true) ?: true
+                            if (isUp) healthy += uri else fallback += uri
+                        }
                     }
-                    if (list.size >= 8) break
                 }
-                list
+                (healthy + fallback).take(12)
             }.getOrElse { emptyList() }
         if (discovered.isNotEmpty()) {
             dynamicInvidiousCache = now to discovered
@@ -827,14 +985,17 @@ class YouTubeExtractor(
         val discovered =
             runCatching {
                 val arr = getJsonArray("https://piped-instances.kavin.rocks/", useMirrorClient = true)
-                val list = mutableListOf<String>()
+                val healthy = mutableListOf<String>()
+                val fallback = mutableListOf<String>()
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
                     val apiUrl = obj.optString("api_url").trimEnd('/')
-                    if (apiUrl.startsWith("https://")) list += apiUrl
-                    if (list.size >= 8) break
+                    if (apiUrl.startsWith("https://")) {
+                        val upToDate = !obj.has("up_to_date") || obj.optBoolean("up_to_date", true)
+                        if (upToDate) healthy += apiUrl else fallback += apiUrl
+                    }
                 }
-                list
+                (healthy + fallback).take(12)
             }.getOrElse { emptyList() }
         if (discovered.isNotEmpty()) {
             dynamicPipedCache = now to discovered
@@ -844,6 +1005,10 @@ class YouTubeExtractor(
 
     private fun fetchPipedStream(track: Track, baseUrl: String): Track? {
         val json = getJson("$baseUrl/streams/${track.videoId}", useMirrorClient = true)
+        val errMsg = json.optString("error").ifBlank { json.optString("message") }
+        if (errMsg.isNotBlank() && json.optJSONArray("audioStreams") == null) {
+            throw TrackUnavailableException(errMsg)
+        }
         val audioStreams = json.optJSONArray("audioStreams") ?: return null
         var bestUrl: String? = null
         var bestScore = -1L
@@ -1166,6 +1331,7 @@ class YouTubeExtractor(
         origin: String,
         userAgent: String,
         includeCookies: Boolean,
+        sendOriginHeaders: Boolean = true,
         clientNameHeader: String? = null,
         clientVersionHeader: String? = null,
         visitorDataHeader: String? = null,
@@ -1176,10 +1342,14 @@ class YouTubeExtractor(
                 .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
                 .header("Content-Type", "application/json")
                 .header("User-Agent", userAgent)
+                .header("X-Goog-Api-Format-Version", "2")
+
+        if (sendOriginHeaders) {
+            reqBuilder
                 .header("Origin", origin)
                 .header("Referer", "$origin/")
                 .header("X-Origin", origin)
-
+        }
         if (clientNameHeader != null) {
             reqBuilder.header("X-YouTube-Client-Name", clientNameHeader)
         }
@@ -1203,6 +1373,41 @@ class YouTubeExtractor(
         }
 
         return JSONObject(executeRawRequest(reqBuilder.build()))
+    }
+
+    private fun extractJsonObjectAfter(html: String, marker: String): JSONObject? {
+        val idx = html.indexOf(marker)
+        if (idx < 0) return null
+        val start = html.indexOf('{', idx)
+        if (start < 0) return null
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (i in start until html.length) {
+            val ch = html[i]
+            if (escaped) {
+                escaped = false
+                continue
+            }
+            if (ch == '\\' && inString) {
+                escaped = true
+                continue
+            }
+            if (ch == '"') {
+                inString = !inString
+                continue
+            }
+            if (!inString) {
+                if (ch == '{') depth++
+                else if (ch == '}') {
+                    depth--
+                    if (depth == 0) {
+                        return runCatching { JSONObject(html.substring(start, i + 1)) }.getOrNull()
+                    }
+                }
+            }
+        }
+        return null
     }
 
     private fun getJson(url: String, useMirrorClient: Boolean = false): JSONObject =
@@ -1351,8 +1556,11 @@ class YouTubeExtractor(
         val osName: String? = null,
         val osVersion: String? = null,
         val androidSdkVersion: Int? = null,
+        val platform: String? = null,
+        val clientScreen: String? = null,
         val embedUrl: String? = null,
         val useCookies: Boolean = false,
+        val sendOriginHeaders: Boolean = false,
     ) {
         companion object {
             val ANDROID_VR =
@@ -1399,7 +1607,37 @@ class YouTubeExtractor(
                     userAgent =
                         "Mozilla/5.0 (PlayStation; PlayStation 5/6.02) AppleWebKit/605.1.15 " +
                             "(KHTML, like Gecko) Version/15.4 Safari/605.1.15",
+                    platform = "TV",
+                    clientScreen = "EMBED",
                     embedUrl = "https://www.youtube.com/",
+                    useCookies = true,
+                    sendOriginHeaders = true,
+                )
+
+            val WEB_EMBEDDED_PLAYER =
+                PlayerClientConfig(
+                    clientName = "WEB_EMBEDDED_PLAYER",
+                    clientVersion = "1.20250115.01.00",
+                    clientIdHeader = "56",
+                    userAgent = WEB_USER_AGENT,
+                    platform = "DESKTOP",
+                    clientScreen = "EMBED",
+                    embedUrl = "https://www.youtube.com/",
+                    useCookies = true,
+                    sendOriginHeaders = true,
+                )
+
+            val MWEB =
+                PlayerClientConfig(
+                    clientName = "MWEB",
+                    clientVersion = "2.20250219.03.00",
+                    clientIdHeader = "2",
+                    userAgent =
+                        "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 " +
+                            "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+                    platform = "MOBILE",
+                    useCookies = true,
+                    sendOriginHeaders = true,
                 )
 
             val IOS =
@@ -1433,7 +1671,9 @@ class YouTubeExtractor(
                     clientVersion = "2.20241126.01.00",
                     clientIdHeader = "1",
                     userAgent = WEB_USER_AGENT,
+                    platform = "DESKTOP",
                     useCookies = true,
+                    sendOriginHeaders = true,
                 )
         }
     }
@@ -1447,19 +1687,33 @@ class YouTubeExtractor(
                 "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         private const val DEFAULT_CONSENT_COOKIE =
             "SOCS=CAESEwgDEgk0ODE3Nzk3MjQaAmVuIAEaBgiA_LyaBg; CONSENT=YES+cb.20210328-17-p0.en+FX+678"
+        private val COBALT_INSTANCES =
+            listOf(
+                "https://cobalt.canine.tools",
+                "https://co.wuk.sh",
+                "https://api.cobalt.tools",
+            )
         private val INVIDIOUS_INSTANCES =
             listOf(
                 "https://inv.nadeko.net",
-                "https://invidious.nerdvpn.de",
                 "https://yewtu.be",
+                "https://invidious.nerdvpn.de",
+                "https://invidious.tiekoetter.com",
+                "https://invidious.privacydev.net",
+                "https://invidious.private.coffee",
+                "https://iv.melmac.space",
+                "https://inv.tux.pizza",
                 "https://invidious.perennialte.ch",
             )
         private val PIPED_INSTANCES =
             listOf(
                 "https://pipedapi.kavin.rocks",
+                "https://pipedapi.adminforge.de",
+                "https://pipedapi.r4fo.com",
+                "https://pipedapi.nosebs.ru",
                 "https://pipedapi.tokhmi.xyz",
                 "https://pipedapi.moomoo.me",
-                "https://pipedapi.adminforge.de",
+                "https://api.piped.yt",
             )
     }
 }

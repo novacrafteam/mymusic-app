@@ -70,15 +70,22 @@ class CookieStore(private val context: Context) {
     }
 
     suspend fun importFromRawText(rawText: String, label: String = "cookies.txt"): CookieStatus {
-        val parsed = parseNetscapeCookies(rawText)
+        val normalizedText =
+            if (parseNetscapeCookies(rawText).isNotEmpty()) {
+                rawText
+            } else {
+                val converted = rawCookieHeaderToNetscape(rawText)
+                if (converted.isNotBlank()) converted else rawText
+            }
+        val parsed = parseNetscapeCookies(normalizedText)
         if (parsed.isEmpty()) {
             throw IllegalArgumentException(
-                "No valid YouTube cookies found. Export a Netscape-format cookies.txt file."
+                "No valid YouTube cookies found. Sign in via YouTube or export a Netscape cookies.txt file."
             )
         }
         cachedEntries = parsed
         context.cookieDataStore.edit { prefs ->
-            prefs[rawCookiesKey] = rawText
+            prefs[rawCookiesKey] = normalizedText
             prefs[cookiesLabelKey] = "$label (${parsed.size})"
         }
         return CookieStatus(
@@ -86,6 +93,18 @@ class CookieStore(private val context: Context) {
             entryCount = parsed.size,
             label = "$label (${parsed.size})",
         )
+    }
+
+    suspend fun importFromCookieHeaders(
+        cookieHeaderByDomain: Map<String, String>,
+        label: String = "YouTube Sign-In",
+    ): CookieStatus {
+        val lines = mutableListOf("# Netscape HTTP Cookie File")
+        cookieHeaderByDomain.forEach { (domain, header) ->
+            lines += cookieHeaderToNetscapeLines(domain, header)
+        }
+        val netscapeText = lines.joinToString("\n")
+        return importFromRawText(netscapeText, label)
     }
 
     suspend fun clearCookies() {
@@ -123,6 +142,31 @@ class CookieStore(private val context: Context) {
     }
 
     companion object {
+        fun cookieHeaderToNetscapeLines(domain: String, cookieHeader: String): List<String> {
+            if (cookieHeader.isBlank()) return emptyList()
+            val normalizedDomain = if (domain.startsWith(".")) domain else ".$domain"
+            val cleaned = cookieHeader.removePrefix("Cookie:").removePrefix("cookie:").trim()
+            return cleaned
+                .split(';')
+                .mapNotNull { pair ->
+                    val trimmed = pair.trim()
+                    val eqIdx = trimmed.indexOf('=')
+                    if (eqIdx <= 0) return@mapNotNull null
+                    val name = trimmed.substring(0, eqIdx).trim()
+                    val value = trimmed.substring(eqIdx + 1).trim()
+                    if (name.isEmpty()) return@mapNotNull null
+                    "$normalizedDomain\tTRUE\t/\tTRUE\t0\t$name\t$value"
+                }
+        }
+
+        fun rawCookieHeaderToNetscape(rawHeader: String): String {
+            val trimmed = rawHeader.trim()
+            if (trimmed.isBlank() || trimmed.contains('\t')) return ""
+            val ytLines = cookieHeaderToNetscapeLines(".youtube.com", trimmed)
+            if (ytLines.isEmpty()) return ""
+            return (listOf("# Netscape HTTP Cookie File") + ytLines).joinToString("\n")
+        }
+
         fun parseNetscapeCookies(raw: String): List<CookieEntry> {
             if (raw.isBlank()) return emptyList()
             val result = mutableListOf<CookieEntry>()

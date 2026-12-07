@@ -1,5 +1,11 @@
 package com.example.ui.components
 
+import android.annotation.SuppressLint
+import android.graphics.Bitmap
+import android.webkit.CookieManager
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -8,6 +14,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -19,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Login
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
@@ -56,6 +65,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -67,11 +77,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.CookieStatus
@@ -751,6 +765,7 @@ fun FullPlayerSheet(
 @Composable
 fun CookiesDialog(
     cookieStatus: CookieStatus,
+    onOpenWebSignIn: () -> Unit,
     onPickCookiesFile: () -> Unit,
     onPasteCookies: (String) -> Unit,
     onClearCookies: () -> Unit,
@@ -760,7 +775,7 @@ fun CookiesDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("YouTube Cookies (cookies.txt)") },
+        title = { Text("YouTube Authorization") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
@@ -770,11 +785,26 @@ fun CookiesDialog(
                 )
                 Text(
                     text =
-                        "Import a Netscape-format cookies.txt file from your browser to access " +
-                            "private playlists and authenticated feeds.",
+                        "Sign in directly or import Netscape cookies.txt to bypass bot checks " +
+                            "and access private playlists.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                Button(
+                    onClick = {
+                        onDismiss()
+                        onOpenWebSignIn()
+                    },
+                    modifier = Modifier.fillMaxWidth().testTag("signin_youtube_webview_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.Login,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Sign in to YouTube")
+                }
                 OutlinedButton(
                     onClick = onPickCookiesFile,
                     modifier = Modifier.fillMaxWidth().testTag("pick_cookies_file_button"),
@@ -784,7 +814,7 @@ fun CookiesDialog(
                 OutlinedTextField(
                     value = pastedText,
                     onValueChange = { pastedText = it },
-                    label = { Text("Or paste cookies.txt content") },
+                    label = { Text("Or paste cookies.txt / Cookie header") },
                     minLines = 3,
                     maxLines = 5,
                     modifier = Modifier.fillMaxWidth().testTag("paste_cookies_input"),
@@ -823,4 +853,144 @@ fun CookiesDialog(
             }
         },
     )
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+fun YouTubeSignInDialog(
+    onSaveSession: (youtubeCookies: String?, musicCookies: String?, googleCookies: String?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    var currentUrl by remember { mutableStateOf("Loading YouTube Sign-In…") }
+    var isLoading by remember { mutableStateOf(true) }
+    var sessionDetected by remember { mutableStateOf(false) }
+
+    val webView = remember(context) {
+        WebView(context).apply {
+            val cm = CookieManager.getInstance()
+            cm.setAcceptCookie(true)
+            cm.setAcceptThirdPartyCookies(this, true)
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.userAgentString =
+                "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 " +
+                    "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+        }
+    }
+
+    DisposableEffect(webView) {
+        onDispose {
+            webView.stopLoading()
+            webView.destroy()
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 8.dp,
+            modifier = Modifier.fillMaxWidth(0.94f).fillMaxHeight(0.86f),
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Sign in to YouTube",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        Text(
+                            text =
+                                if (sessionDetected) "Session cookies detected! Tap Save & Play."
+                                else currentUrl,
+                            style = MaterialTheme.typography.labelSmall,
+                            color =
+                                if (sessionDetected) MaterialTheme.colorScheme.tertiary
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close sign-in")
+                    }
+                }
+
+                if (isLoading) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+
+                AndroidView(
+                    factory = {
+                        webView.apply {
+                            webViewClient =
+                                object : WebViewClient() {
+                                    override fun shouldOverrideUrlLoading(
+                                        view: WebView?,
+                                        request: WebResourceRequest?,
+                                    ): Boolean = false
+
+                                    override fun onPageStarted(
+                                        view: WebView?,
+                                        url: String?,
+                                        favicon: Bitmap?,
+                                    ) {
+                                        isLoading = true
+                                        if (!url.isNullOrBlank()) currentUrl = url
+                                    }
+
+                                    override fun onPageFinished(view: WebView?, url: String?) {
+                                        isLoading = false
+                                        if (!url.isNullOrBlank()) currentUrl = url
+                                        val cm = CookieManager.getInstance()
+                                        cm.flush()
+                                        val yt = cm.getCookie("https://www.youtube.com").orEmpty()
+                                        if (yt.contains("SAPISID=") ||
+                                            yt.contains("__Secure-3PAPISID=") ||
+                                            yt.contains("LOGIN_INFO=")
+                                        ) {
+                                            sessionDetected = true
+                                        }
+                                    }
+                                }
+                            loadUrl(
+                                "https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fwww.youtube.com%2F"
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text("Cancel")
+                    }
+                    Button(
+                        onClick = {
+                            val cm = CookieManager.getInstance()
+                            cm.flush()
+                            val yt = cm.getCookie("https://www.youtube.com")
+                            val music = cm.getCookie("https://music.youtube.com")
+                            val google = cm.getCookie("https://accounts.google.com")
+                            onSaveSession(yt, music, google)
+                            onDismiss()
+                        },
+                        modifier = Modifier.testTag("save_webview_session_button"),
+                    ) {
+                        Text(if (sessionDetected) "Save Session & Play" else "Save Cookies")
+                    }
+                }
+            }
+        }
+    }
 }

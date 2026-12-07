@@ -33,7 +33,7 @@ class LyricsExtractor(
                 cache[track.videoId]?.let { return@withContext it }
             }
 
-            if (!track.isLocal) {
+            if (!track.isLocal && !track.isSoundCloud) {
                 // 1. Official YouTube Music Lyrics tab via InnerTube next + browse
                 val ytMusicLyrics =
                     runCatching { fetchYtMusicLyrics(track.videoId) }
@@ -185,7 +185,11 @@ class LyricsExtractor(
         val encodedArtist = URLEncoder.encode(cleanArtist, "UTF-8")
 
         // 1. Exact lookup if artist is known
-        if (cleanArtist.isNotBlank() && cleanArtist != "Local Library" && cleanArtist != "YouTube") {
+        if (cleanArtist.isNotBlank() &&
+            cleanArtist != "Local Library" &&
+            cleanArtist != "YouTube" &&
+            cleanArtist != "SoundCloud"
+        ) {
             val durParam = if (track.durationSec > 0) "&duration=${track.durationSec}" else ""
             val getUrl =
                 "https://lrclib.net/api/get?track_name=$encodedTrack&artist_name=$encodedArtist$durParam"

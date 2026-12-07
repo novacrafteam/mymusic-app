@@ -4,13 +4,17 @@ import android.content.Context
 import com.example.data.CookieStore
 import com.example.data.LocalMusicScanner
 import com.example.data.LyricsExtractor
+import com.example.data.SoundCloudExtractor
+import com.example.data.UnifiedMediaProvider
 import com.example.data.YouTubeExtractor
 
 object AppGraph {
     @Volatile
     private var initialized = false
     private lateinit var cookieStoreInstance: CookieStore
-    private lateinit var extractorInstance: YouTubeExtractor
+    private lateinit var soundCloudExtractorInstance: SoundCloudExtractor
+    private lateinit var youTubeExtractorInstance: YouTubeExtractor
+    private lateinit var unifiedProviderInstance: UnifiedMediaProvider
     private lateinit var localScannerInstance: LocalMusicScanner
     private lateinit var lyricsExtractorInstance: LyricsExtractor
 
@@ -20,7 +24,13 @@ object AppGraph {
             if (initialized) return
             val appContext = context.applicationContext
             cookieStoreInstance = CookieStore(appContext)
-            extractorInstance = YouTubeExtractor(cookieStoreInstance)
+            soundCloudExtractorInstance = SoundCloudExtractor()
+            youTubeExtractorInstance = YouTubeExtractor(cookieStoreInstance)
+            unifiedProviderInstance =
+                UnifiedMediaProvider(
+                    soundCloudExtractor = soundCloudExtractorInstance,
+                    youTubeExtractor = youTubeExtractorInstance,
+                )
             localScannerInstance = LocalMusicScanner(appContext)
             lyricsExtractorInstance = LyricsExtractor(cookieStoreInstance)
             initialized = true
@@ -32,9 +42,9 @@ object AppGraph {
         return cookieStoreInstance
     }
 
-    fun extractor(context: Context): YouTubeExtractor {
+    fun extractor(context: Context): UnifiedMediaProvider {
         init(context)
-        return extractorInstance
+        return unifiedProviderInstance
     }
 
     fun localScanner(context: Context): LocalMusicScanner {

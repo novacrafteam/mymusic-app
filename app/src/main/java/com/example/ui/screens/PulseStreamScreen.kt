@@ -49,6 +49,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -90,12 +91,14 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.CookieStatus
+import com.example.model.SearchSource
 import com.example.model.Track
 import com.example.ui.MusicViewModel
 import com.example.ui.components.CookiesDialog
 import com.example.ui.components.FullPlayerSheet
 import com.example.ui.components.MiniPlayerBar
 import com.example.ui.components.TrackRowItem
+import com.example.ui.components.YouTubeSignInDialog
 
 enum class MainTab(val label: String) {
     DISCOVER("Discover"),
@@ -113,6 +116,7 @@ fun PulseStreamScreen(
     onPickLocalFolder: () -> Unit,
 ) {
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+    val searchSource by viewModel.searchSource.collectAsStateWithLifecycle()
     val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
     val isSearching by viewModel.isSearching.collectAsStateWithLifecycle()
     val playlistUrlInput by viewModel.playlistUrlInput.collectAsStateWithLifecycle()
@@ -136,6 +140,7 @@ fun PulseStreamScreen(
     var selectedTab by rememberSaveable { mutableStateOf(MainTab.DISCOVER) }
     var showFullPlayer by remember { mutableStateOf(false) }
     var showCookiesDialog by remember { mutableStateOf(false) }
+    var showWebSignInDialog by remember { mutableStateOf(false) }
 
     BoxWithConstraints(
         modifier =
@@ -274,6 +279,9 @@ fun PulseStreamScreen(
 
                     AnimatedVisibility(visible = !statusBanner.isNullOrBlank()) {
                         statusBanner?.let { msg ->
+                            val isAuthHint =
+                                msg.contains("bot", ignoreCase = true) ||
+                                    msg.contains("Sign in", ignoreCase = true)
                             Surface(
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                 shape = RoundedCornerShape(12.dp),
@@ -289,6 +297,14 @@ fun PulseStreamScreen(
                                         color = MaterialTheme.colorScheme.secondary,
                                         modifier = Modifier.weight(1f),
                                     )
+                                    if (isAuthHint) {
+                                        TextButton(
+                                            onClick = { showWebSignInDialog = true },
+                                            modifier = Modifier.testTag("banner_signin_button"),
+                                        ) {
+                                            Text("Sign in")
+                                        }
+                                    }
                                     TextButton(onClick = viewModel::dismissBanner) {
                                         Text("OK")
                                     }
@@ -304,10 +320,12 @@ fun PulseStreamScreen(
                         ) {
                             DiscoverPane(
                                 searchQuery = searchQuery,
+                                searchSource = searchSource,
                                 searchResults = searchResults,
                                 isSearching = isSearching,
                                 currentTrackId = currentTrack?.videoId,
                                 onQueryChange = viewModel::updateSearchQuery,
+                                onSourceChange = viewModel::setSearchSource,
                                 onSearch = { viewModel.search() },
                                 onQuickQuery = { viewModel.search(it) },
                                 onPlayTrack = viewModel::playTrackNow,
@@ -330,10 +348,12 @@ fun PulseStreamScreen(
                             MainTab.DISCOVER ->
                                 DiscoverPane(
                                     searchQuery = searchQuery,
+                                    searchSource = searchSource,
                                     searchResults = searchResults,
                                     isSearching = isSearching,
                                     currentTrackId = currentTrack?.videoId,
                                     onQueryChange = viewModel::updateSearchQuery,
+                                    onSourceChange = viewModel::setSearchSource,
                                     onSearch = { viewModel.search() },
                                     onQuickQuery = { viewModel.search(it) },
                                     onPlayTrack = viewModel::playTrackNow,
@@ -400,10 +420,18 @@ fun PulseStreamScreen(
     if (showCookiesDialog) {
         CookiesDialog(
             cookieStatus = cookieStatus,
+            onOpenWebSignIn = { showWebSignInDialog = true },
             onPickCookiesFile = onPickCookiesFile,
             onPasteCookies = viewModel::importCookiesFromText,
             onClearCookies = viewModel::clearCookies,
             onDismiss = { showCookiesDialog = false },
+        )
+    }
+
+    if (showWebSignInDialog) {
+        YouTubeSignInDialog(
+            onSaveSession = viewModel::importCookiesFromWebView,
+            onDismiss = { showWebSignInDialog = false },
         )
     }
 }
@@ -438,7 +466,7 @@ private fun TopStudioBar(
                 style = MaterialTheme.typography.titleLarge,
             )
             Text(
-                text = "YouTube & Local MP3/FLAC",
+                text = "SoundCloud · Local MP3/FLAC · YT Reserve",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -484,10 +512,12 @@ private fun TopStudioBar(
 @Composable
 private fun DiscoverPane(
     searchQuery: String,
+    searchSource: SearchSource,
     searchResults: List<Track>,
     isSearching: Boolean,
     currentTrackId: String?,
     onQueryChange: (String) -> Unit,
+    onSourceChange: (SearchSource) -> Unit,
     onSearch: () -> Unit,
     onQuickQuery: (String) -> Unit,
     onPlayTrack: (Track) -> Unit,
@@ -498,6 +528,21 @@ private fun DiscoverPane(
 
     Column(modifier = modifier) {
         Row(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SearchSource.entries.forEach { source ->
+                FilterChip(
+                    selected = searchSource == source,
+                    onClick = { onSourceChange(source) },
+                    label = { Text(source.label) },
+                    modifier = Modifier.testTag("source_chip_${source.name.lowercase()}"),
+                )
+            }
+        }
+
+        Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -505,7 +550,12 @@ private fun DiscoverPane(
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = onQueryChange,
-                placeholder = { Text("Search track + artist…") },
+                placeholder = {
+                    Text(
+                        if (searchSource == SearchSource.SOUNDCLOUD) "Search SoundCloud track + artist…"
+                        else "Search YouTube Reserve…"
+                    )
+                },
                 singleLine = true,
                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                 trailingIcon = {
@@ -592,13 +642,15 @@ private fun DiscoverPane(
                     )
                     Spacer(Modifier.height(16.dp))
                     Text(
-                        text = "Search YouTube Music",
+                        text =
+                            if (searchSource == SearchSource.SOUNDCLOUD) "Search SoundCloud"
+                            else "Search YouTube (Reserve)",
                         style = MaterialTheme.typography.titleLarge,
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
                         text =
-                            "Tap a quick genre above or search any song + artist to stream ad-free in the background.",
+                            "Stream tracks ad-free in the background from SoundCloud, or switch to YouTube Reserve anytime.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
@@ -769,7 +821,7 @@ private fun ImportPane(
 
                 Text(
                     text =
-                        "Paste any YouTube or YouTube Music playlist URL (or single video link) " +
+                        "Paste any SoundCloud set/track URL (or YouTube playlist/video link as reserve) " +
                             "to queue all tracks immediately.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -778,7 +830,7 @@ private fun ImportPane(
                 OutlinedTextField(
                     value = playlistUrl,
                     onValueChange = onUrlChange,
-                    placeholder = { Text("https://music.youtube.com/playlist?list=…") },
+                    placeholder = { Text("https://soundcloud.com/artist/sets/…") },
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth().testTag("playlist_url_input"),

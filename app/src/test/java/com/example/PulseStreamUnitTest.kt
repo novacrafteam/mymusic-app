@@ -3,6 +3,7 @@ package com.example
 import com.example.data.CookieStore
 import com.example.data.LocalMusicScanner
 import com.example.data.LyricsExtractor
+import com.example.data.SoundCloudExtractor
 import com.example.model.Track
 import com.example.model.formatDuration
 import org.junit.Assert.assertEquals
@@ -78,5 +79,28 @@ class PulseStreamUnitTest {
             "Midnight City",
             LyricsExtractor.cleanSearchTitle("Midnight City (Official Video) [HD]"),
         )
+    }
+
+    @Test
+    fun cookieHeaderConversion_producesValidNetscapeEntries() {
+        val rawHeader = "SAPISID=abc123; __Secure-3PAPISID=xyz989; VISITOR_INFO1_LIVE=v1"
+        val netscape = CookieStore.rawCookieHeaderToNetscape(rawHeader)
+        val parsed = CookieStore.parseNetscapeCookies(netscape)
+        assertEquals(3, parsed.size)
+        assertEquals("SAPISID", parsed[0].name)
+        assertEquals("abc123", parsed[0].value)
+    }
+
+    @Test
+    fun soundCloudExtractor_extractsClientIdAndPrefix() {
+        val sampleJs = """var config={api:"v2",client_id:"a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6",ver:1};"""
+        assertEquals(
+            "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6",
+            SoundCloudExtractor.extractClientIdFromJs(sampleJs),
+        )
+        val scTrack = Track(videoId = "sc_123456", title = "SC Song", artist = "Artist")
+        val ytTrack = Track(videoId = "dQw4w9WgXcQ", title = "YT Song", artist = "Artist")
+        assertTrue(scTrack.isSoundCloud)
+        assertFalse(ytTrack.isSoundCloud)
     }
 }

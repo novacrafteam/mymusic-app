@@ -8,6 +8,11 @@ enum class PlayerStatus {
     ERROR,
 }
 
+enum class SearchSource(val label: String) {
+    SOUNDCLOUD("SoundCloud"),
+    YOUTUBE("YouTube (Reserve)"),
+}
+
 enum class RepeatMode {
     OFF,
     ALL,
@@ -36,7 +41,11 @@ data class Track(
     val audioCodecLabel: String = "",
     val isLocal: Boolean = false,
     val localUri: String? = null,
+    val isHls: Boolean = false,
 ) {
+    val isSoundCloud: Boolean
+        get() = videoId.startsWith(SOUNDCLOUD_ID_PREFIX)
+
     fun hasValidStream(bufferMs: Long = 5 * 60 * 1000L): Boolean {
         if (isLocal && !localUri.isNullOrBlank()) return true
         if (streamUrl.isNullOrBlank()) return false
@@ -48,6 +57,7 @@ data class Track(
         get() = formatDuration(durationSec)
 
     companion object {
+        const val SOUNDCLOUD_ID_PREFIX = "sc_"
         const val DEFAULT_USER_AGENT =
             "com.google.android.apps.youtube.vr.oculus/1.60.19 " +
                 "(Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"

@@ -7,6 +7,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
@@ -17,6 +18,7 @@ import com.example.model.ExtractorException
 import com.example.model.LyricsUiState
 import com.example.model.PlayerStatus
 import com.example.model.RepeatMode
+import com.example.model.SearchSource
 import com.example.model.Track
 import com.example.player.PlaybackService
 import com.google.common.util.concurrent.ListenableFuture
@@ -43,6 +45,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    private val _searchSource = MutableStateFlow(SearchSource.SOUNDCLOUD)
+    val searchSource: StateFlow<SearchSource> = _searchSource.asStateFlow()
 
     private val _searchResults = MutableStateFlow<List<Track>>(emptyList())
     val searchResults: StateFlow<List<Track>> = _searchResults.asStateFlow()
@@ -146,11 +151,13 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                         ?.takeIf { it.isNotBlank() }
                         ?: error.localizedMessage
                         ?: error.errorCodeName
+                val isYouTube = _currentTrack.value?.let { !it.isSoundCloud && !it.isLocal } ?: false
                 val hint =
-                    if (rootMsg.contains("bot", ignoreCase = true) ||
-                        rootMsg.contains("Sign in", ignoreCase = true)
+                    if (isYouTube &&
+                        (rootMsg.contains("bot", ignoreCase = true) ||
+                            rootMsg.contains("Sign in", ignoreCase = true))
                     ) {
-                        " — tap Guest/Cookies (top right) to import cookies.txt."
+                        " — Sign in to YouTube or switch to SoundCloud."
                     } else {
                         ""
                     }
@@ -202,6 +209,14 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         _searchQuery.value = query
     }
 
+    fun setSearchSource(source: SearchSource) {
+        if (_searchSource.value == source) return
+        _searchSource.value = source
+        if (_searchQuery.value.isNotBlank()) {
+            search()
+        }
+    }
+
     fun search(queryOverride: String? = null) {
         val q = (queryOverride ?: _searchQuery.value).trim()
         if (q.isEmpty()) return
@@ -212,10 +227,30 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             _isSearching.value = true
             _statusBanner.value = null
             try {
-                val tracks = extractor.search(q, limit = 18)
+                val activeSource = _searchSource.value
+                val tracks =
+                    try {
+                        extractor.search(q, source = activeSource, limit = 18)
+                    } catch (primaryErr: ExtractorException) {
+                        if (activeSource == SearchSource.SOUNDCLOUD) {
+                            val ytReserve =
+                                runCatching {
+                                    extractor.search(q, source = SearchSource.YOUTUBE, limit = 18)
+                                }.getOrNull()
+                            if (!ytReserve.isNullOrEmpty()) {
+                                _statusBanner.value =
+                                    "SoundCloud unavailable (${primaryErr.message}); showing YouTube Reserve."
+                                ytReserve
+                            } else {
+                                throw primaryErr
+                            }
+                        } else {
+                            throw primaryErr
+                        }
+                    }
                 _searchResults.value = tracks
                 if (tracks.isEmpty()) {
-                    _statusBanner.value = "No tracks found for \"$q\"."
+                    _statusBanner.value = "No tracks found for \"$q\" on ${activeSource.label}."
                 }
             } catch (e: ExtractorException) {
                 _statusBanner.value = e.message ?: "Search failed."
@@ -307,7 +342,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 val status = cookieStore.importFromUri(uri, displayName)
+                extractor.clearCachedStreams()
                 _statusBanner.value = "Cookies loaded: ${status.label}"
+                retryIfError()
             } catch (e: Exception) {
                 _statusBanner.value = e.message ?: "Failed to load cookies.txt"
             }
@@ -318,9 +355,33 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 val status = cookieStore.importFromRawText(rawText, "pasted_cookies")
+                extractor.clearCachedStreams()
                 _statusBanner.value = "Cookies loaded: ${status.label}"
+                retryIfError()
             } catch (e: Exception) {
                 _statusBanner.value = e.message ?: "Invalid cookies format"
+            }
+        }
+    }
+
+    fun importCookiesFromWebView(
+        youtubeCookies: String?,
+        musicCookies: String?,
+        googleCookies: String?,
+    ) {
+        viewModelScope.launch {
+            try {
+                val map = buildMap {
+                    if (!youtubeCookies.isNullOrBlank()) put(".youtube.com", youtubeCookies)
+                    if (!musicCookies.isNullOrBlank()) put(".music.youtube.com", musicCookies)
+                    if (!googleCookies.isNullOrBlank()) put(".google.com", googleCookies)
+                }
+                val status = cookieStore.importFromCookieHeaders(map, "YouTube Sign-In")
+                extractor.clearCachedStreams()
+                _statusBanner.value = "Signed in: ${status.label}"
+                retryIfError()
+            } catch (e: Exception) {
+                _statusBanner.value = e.message ?: "No YouTube session cookies captured yet."
             }
         }
     }
@@ -328,7 +389,18 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     fun clearCookies() {
         viewModelScope.launch {
             cookieStore.clearCookies()
+            extractor.clearCachedStreams()
             _statusBanner.value = "Cookies cleared. Switched to guest mode."
+        }
+    }
+
+    private fun retryIfError() {
+        val controller = mediaController ?: return
+        if (_playerStatus.value == PlayerStatus.ERROR && controller.mediaItemCount > 0) {
+            val idx = controller.currentMediaItemIndex.coerceIn(0, controller.mediaItemCount - 1)
+            controller.seekTo(idx, 0L)
+            controller.prepare()
+            controller.play()
         }
     }
 
@@ -558,11 +630,15 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         val uriString =
             if (isLocal && !localUri.isNullOrBlank()) localUri
             else "${PlaybackService.SCHEME_PULSESTREAM}://$videoId"
-        return MediaItem.Builder()
-            .setMediaId(videoId)
-            .setUri(uriString)
-            .setMediaMetadata(metaBuilder.build())
-            .build()
+        val builder =
+            MediaItem.Builder()
+                .setMediaId(videoId)
+                .setUri(uriString)
+                .setMediaMetadata(metaBuilder.build())
+        if (isHls) {
+            builder.setMimeType(MimeTypes.APPLICATION_M3U8)
+        }
+        return builder.build()
     }
 
     override fun onCleared() {
