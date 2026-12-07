@@ -26,12 +26,6 @@ jobs:
           distribution: 'temurin'
           cache: gradle
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          api-level: 36
-          cmdline-tools-version: 'latest'
-
       - name: Make gradlew executable
         run: chmod +x ./gradlew
 
