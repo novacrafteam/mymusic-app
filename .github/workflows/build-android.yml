@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build:
-    name: Build
+    name: Build Debug APK
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -30,8 +30,6 @@ jobs:
         uses: android-actions/setup-android@v3
         with:
           api-level: 36
-          ndk-version: r27c
-          build-tools-version: '36.0.0'
           cmdline-tools-version: 'latest'
 
       - name: Make gradlew executable
@@ -49,31 +47,12 @@ jobs:
 
       - name: Build Debug APK
         run: ./gradlew :app:assembleDebug
-        env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-
-      - name: Build Release APK (if signing configured)
-        if: env.KEYSTORE_PATH != ''
-        run: ./gradlew :app:assembleRelease
-        env:
-          KEYSTORE_PATH: ${{ secrets.KEYSTORE_PATH }}
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
           name: debug-apk
           path: app/build/outputs/apk/debug/*.apk
-          retention-days: 7
-
-      - name: Upload Release APK
-        if: env.KEYSTORE_PATH != ''
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-apk
-          path: app/build/outputs/apk/release/*.apk
           retention-days: 7
 
   test:
@@ -97,8 +76,6 @@ jobs:
 
       - name: Run Unit Tests
         run: ./gradlew :app:testDebugUnitTest
-        env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
 
       - name: Upload Test Reports
         if: always()
