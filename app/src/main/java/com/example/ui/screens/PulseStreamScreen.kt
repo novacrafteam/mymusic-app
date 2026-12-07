@@ -74,6 +74,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
@@ -519,7 +524,21 @@ private fun DiscoverPane(
                         }
                     ),
                 shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.weight(1f).testTag("search_input"),
+                modifier =
+                    Modifier
+                        .weight(1f)
+                        .onPreviewKeyEvent { keyEvent ->
+                            if (keyEvent.type == KeyEventType.KeyUp &&
+                                (keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter)
+                            ) {
+                                focusManager.clearFocus()
+                                onSearch()
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        .testTag("search_input"),
             )
             Button(
                 onClick = {

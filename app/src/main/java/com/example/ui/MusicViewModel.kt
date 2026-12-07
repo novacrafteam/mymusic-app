@@ -139,7 +139,22 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
             override fun onPlayerError(error: PlaybackException) {
                 _playerStatus.value = PlayerStatus.ERROR
-                _statusBanner.value = "Stream error: ${error.localizedMessage ?: error.errorCodeName}"
+                val rootMsg =
+                    generateSequence<Throwable>(error) { it.cause }
+                        .lastOrNull()
+                        ?.message
+                        ?.takeIf { it.isNotBlank() }
+                        ?: error.localizedMessage
+                        ?: error.errorCodeName
+                val hint =
+                    if (rootMsg.contains("bot", ignoreCase = true) ||
+                        rootMsg.contains("Sign in", ignoreCase = true)
+                    ) {
+                        " — tap Guest/Cookies (top right) to import cookies.txt."
+                    } else {
+                        ""
+                    }
+                _statusBanner.value = "$rootMsg$hint"
             }
         }
 
